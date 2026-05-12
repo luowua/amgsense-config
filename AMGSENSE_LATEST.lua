@@ -4788,52 +4788,239 @@ local function calc_body_yaw(vals, yaw_offset)
                 end
                 v2.neural.bias = v2.neural.bias + v2.neural.learning_rate * prediction_error * 0.1
                 
-                -- 改进 4: 动态权重调整 - 根据威胁等级和解析器行为自动调整
+                -- 改进 4: 高级动态权重系统 - 多维自适应引擎
                 if not v2.adaptive_weights then
                     v2.adaptive_weights = {
-                        chaos_emphasis = {},    -- 哪些混沌系统应该加强
+                        chaos_emphasis = {},
                         last_adjust = 0,
                         threat_history = {},
-                        pattern_break_count = 0
+                        pattern_break_count = 0,
+                        momentum = {},
+                        weight_velocity = {},
+                        output_correlation = {},
+                        performance_tracker = {
+                            hit_count = 0,
+                            miss_count = 0,
+                            last_eval = 0,
+                            resolver_detected = false,
+                            resolver_confidence = 0,
+                            last_resolver_check = 0
+                        },
+                        mutation_timer = 0,
+                        mutation_cooldown = 0,
+                        regime = "balanced",
+                        regime_duration = 0,
+                        regime_history = {},
+                        gradient_accumulator = {},
+                        weight_snapshots = {},
+                        snapshot_interval = 0,
+                        oscillation_detector = {
+                            sign_changes = {},
+                            oscillation_score = 0
+                        },
+                        cross_influence = {},
+                        entropy_injection_rate = 0.1,
+                        last_entropy_injection = 0,
+                        diversity_pressure = 1.0,
+                        weight_ceiling = 2.5,
+                        weight_floor = 0.2,
+                        smoothing_factor = 0.85,
+                        reactivity = 0.15
                     }
-                    for i = 1, 10 do v2.adaptive_weights.chaos_emphasis[i] = 1.0 end
+                    for i = 1, 10 do
+                        v2.adaptive_weights.chaos_emphasis[i] = 1.0
+                        v2.adaptive_weights.momentum[i] = 0
+                        v2.adaptive_weights.weight_velocity[i] = 0
+                        v2.adaptive_weights.gradient_accumulator[i] = 0
+                        v2.adaptive_weights.cross_influence[i] = 0
+                    end
                 end
                 
                 local aw = v2.adaptive_weights
                 aw.last_adjust = aw.last_adjust + 1
                 
-                -- 每 15 tick 调整一次权重
-                if aw.last_adjust >= 15 then
+                local current_threat = v2.enemy_tracking.threat_level or 0
+                local aim_detected = v2.enemy_tracking.aim_detected or false
+                local pattern_detected_flag = (pd and pd.entropy and pd.entropy < 0.3) or false
+                
+                local fast_adjust_interval = aim_detected and 5 or (current_threat >= 2 and 8 or 12)
+                
+                if aw.last_adjust >= fast_adjust_interval then
                     aw.last_adjust = 0
                     
-                    -- 记录威胁历史
-                    table.insert(aw.threat_history, v2.enemy_tracking.threat_level or 0)
-                    if #aw.threat_history > 10 then table.remove(aw.threat_history, 1) end
+                    table.insert(aw.threat_history, current_threat)
+                    if #aw.threat_history > 20 then table.remove(aw.threat_history, 1) end
                     
-                    -- 如果威胁等级持续高，加强某些混沌系统
                     local avg_threat = 0
-                    for _, t in ipairs(aw.threat_history) do avg_threat = avg_threat + t end
+                    local max_threat = 0
+                    local threat_trend = 0
+                    for ti, t in ipairs(aw.threat_history) do
+                        avg_threat = avg_threat + t
+                        if t > max_threat then max_threat = t end
+                    end
                     avg_threat = avg_threat / #aw.threat_history
+                    if #aw.threat_history >= 4 then
+                        local first_half, second_half = 0, 0
+                        local mid = math.floor(#aw.threat_history / 2)
+                        for i = 1, mid do first_half = first_half + aw.threat_history[i] end
+                        for i = mid + 1, #aw.threat_history do second_half = second_half + aw.threat_history[i] end
+                        first_half = first_half / mid
+                        second_half = second_half / (#aw.threat_history - mid)
+                        threat_trend = second_half - first_half
+                    end
                     
-                    if avg_threat >= 1.5 then
-                        -- 高威胁：加强 hyper, chen, quantum
-                        aw.chaos_emphasis[5] = math.min(2.0, aw.chaos_emphasis[5] + 0.15)  -- hyper
-                        aw.chaos_emphasis[6] = math.min(2.0, aw.chaos_emphasis[6] + 0.1)   -- chen
-                        aw.chaos_emphasis[7] = math.min(2.0, aw.chaos_emphasis[7] + 0.2)   -- quantum
-                        aw.pattern_break_count = aw.pattern_break_count + 1
-                    elseif avg_threat < 0.5 then
-                        -- 低威胁：恢复正常权重
+                    local new_regime = aw.regime
+                    if avg_threat >= 2.5 or (aim_detected and current_threat >= 2) then
+                        new_regime = "aggressive"
+                    elseif avg_threat >= 1.5 or threat_trend > 0.5 then
+                        new_regime = "defensive"
+                    elseif avg_threat < 0.3 and not aim_detected then
+                        new_regime = "conservation"
+                    elseif pattern_detected_flag then
+                        new_regime = "scramble"
+                    else
+                        new_regime = "balanced"
+                    end
+                    
+                    if new_regime ~= aw.regime then
+                        table.insert(aw.regime_history, {regime = aw.regime, duration = aw.regime_duration, tick = globals.tickcount()})
+                        if #aw.regime_history > 10 then table.remove(aw.regime_history, 1) end
+                        aw.regime = new_regime
+                        aw.regime_duration = 0
+                        aw.reactivity = math.min(0.35, aw.reactivity + 0.05)
+                    else
+                        aw.regime_duration = aw.regime_duration + 1
+                        aw.reactivity = math.max(0.08, aw.reactivity - 0.01)
+                    end
+                    
+                    local target_weights = {}
+                    for i = 1, 10 do target_weights[i] = 1.0 end
+                    
+                    if aw.regime == "aggressive" then
+                        target_weights = {1.2, 1.0, 1.3, 1.1, 2.0, 1.8, 2.2, 1.9, 1.5, 1.6}
+                        aw.weight_ceiling = 3.0
+                    elseif aw.regime == "defensive" then
+                        target_weights = {1.0, 1.2, 0.9, 1.4, 1.6, 1.5, 1.8, 1.6, 1.3, 1.4}
+                        aw.weight_ceiling = 2.5
+                    elseif aw.regime == "conservation" then
+                        target_weights = {0.8, 0.8, 0.7, 0.9, 0.9, 0.8, 1.0, 0.9, 0.7, 0.8}
+                        aw.weight_ceiling = 1.8
+                    elseif aw.regime == "scramble" then
                         for i = 1, 10 do
-                            aw.chaos_emphasis[i] = aw.chaos_emphasis[i] * 0.9 + 0.1
+                            target_weights[i] = 0.5 + (inject_true_entropy() % 200) / 100
+                        end
+                        aw.weight_ceiling = 3.5
+                    else
+                        target_weights = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0}
+                        aw.weight_ceiling = 2.5
+                    end
+                    
+                    local threat_boost = math.min(1.5, 1.0 + avg_threat * 0.15)
+                    for i = 1, 10 do
+                        target_weights[i] = target_weights[i] * threat_boost
+                    end
+                    
+                    if aim_detected then
+                        local priority_systems = {5, 6, 7, 8}
+                        for _, idx in ipairs(priority_systems) do
+                            target_weights[idx] = target_weights[idx] * 1.3
                         end
                     end
                     
-                    -- 周期性强制打散权重
-                    if aw.pattern_break_count >= 5 then
-                        aw.pattern_break_count = 0
-                        for i = 1, 10 do
-                            aw.chaos_emphasis[i] = 0.5 + (inject_true_entropy() % 100) / 100
+                    for i = 1, 10 do
+                        local error = target_weights[i] - aw.chaos_emphasis[i]
+                        aw.gradient_accumulator[i] = aw.gradient_accumulator[i] * 0.9 + error
+                        aw.momentum[i] = aw.momentum[i] * aw.smoothing_factor + error * aw.reactivity
+                        aw.weight_velocity[i] = aw.weight_velocity[i] * 0.8 + aw.momentum[i] * 0.2
+                        aw.chaos_emphasis[i] = aw.chaos_emphasis[i] + aw.momentum[i] + aw.weight_velocity[i] * 0.3
+                        aw.chaos_emphasis[i] = math.max(aw.weight_floor, math.min(aw.weight_ceiling, aw.chaos_emphasis[i]))
+                    end
+                    
+                    local osc = aw.oscillation_detector
+                    for i = 1, 10 do
+                        if not osc.sign_changes[i] then osc.sign_changes[i] = {} end
+                        local current_sign = aw.momentum[i] >= 0 and 1 or -1
+                        table.insert(osc.sign_changes[i], current_sign)
+                        if #osc.sign_changes[i] > 8 then table.remove(osc.sign_changes[i], 1) end
+                        
+                        if #osc.sign_changes[i] >= 4 then
+                            local changes = 0
+                            for si = 2, #osc.sign_changes[i] do
+                                if osc.sign_changes[i][si] ~= osc.sign_changes[i][si-1] then
+                                    changes = changes + 1
+                                end
+                            end
+                            if changes >= 3 then
+                                aw.chaos_emphasis[i] = target_weights[i]
+                                aw.momentum[i] = 0
+                                aw.weight_velocity[i] = 0
+                                osc.sign_changes[i] = {}
+                            end
                         end
+                    end
+                    
+                    aw.pattern_break_count = aw.pattern_break_count + (pattern_detected_flag and 1 or 0)
+                    
+                    if aw.pattern_break_count >= 4 then
+                        aw.pattern_break_count = 0
+                        local mutation_count = 2 + (inject_true_entropy() % 4)
+                        for m = 1, mutation_count do
+                            local idx = (inject_true_entropy() % 10) + 1
+                            local mutation_strength = 0.3 + (inject_true_entropy() % 100) / 100
+                            local direction = (inject_true_entropy() % 2 == 0) and 1 or -1
+                            aw.chaos_emphasis[idx] = aw.chaos_emphasis[idx] + mutation_strength * direction
+                            aw.chaos_emphasis[idx] = math.max(aw.weight_floor, math.min(aw.weight_ceiling, aw.chaos_emphasis[idx]))
+                            aw.momentum[idx] = 0
+                        end
+                    end
+                    
+                    aw.mutation_timer = aw.mutation_timer + 1
+                    if aw.mutation_timer >= 30 and aw.mutation_cooldown <= 0 then
+                        aw.mutation_timer = 0
+                        aw.mutation_cooldown = 15 + (inject_true_entropy() % 10)
+                        
+                        local swap_a = (inject_true_entropy() % 10) + 1
+                        local swap_b = (inject_true_entropy() % 10) + 1
+                        if swap_a ~= swap_b then
+                            aw.chaos_emphasis[swap_a], aw.chaos_emphasis[swap_b] = aw.chaos_emphasis[swap_b], aw.chaos_emphasis[swap_a]
+                        end
+                        
+                        local random_idx = (inject_true_entropy() % 10) + 1
+                        aw.chaos_emphasis[random_idx] = aw.weight_floor + (inject_true_entropy() % math.floor((aw.weight_ceiling - aw.weight_floor) * 100)) / 100
+                    end
+                    aw.mutation_cooldown = math.max(0, aw.mutation_cooldown - 1)
+                    
+                    aw.snapshot_interval = aw.snapshot_interval + 1
+                    if aw.snapshot_interval >= 50 then
+                        aw.snapshot_interval = 0
+                        local snapshot = {}
+                        for i = 1, 10 do snapshot[i] = aw.chaos_emphasis[i] end
+                        table.insert(aw.weight_snapshots, snapshot)
+                        if #aw.weight_snapshots > 5 then table.remove(aw.weight_snapshots, 1) end
+                    end
+                    
+                    if aw.regime == "scramble" and #aw.weight_snapshots >= 2 then
+                        local old = aw.weight_snapshots[1]
+                        for i = 1, 10 do
+                            local diff = math.abs(aw.chaos_emphasis[i] - (old[i] or 1.0))
+                            if diff < 0.1 then
+                                aw.chaos_emphasis[i] = aw.chaos_emphasis[i] + enhanced_random(-50, 50, "body_left") / 100
+                                aw.chaos_emphasis[i] = math.max(aw.weight_floor, math.min(aw.weight_ceiling, aw.chaos_emphasis[i]))
+                            end
+                        end
+                    end
+                    
+                    local total_emphasis = 0
+                    for i = 1, 10 do total_emphasis = total_emphasis + aw.chaos_emphasis[i] end
+                    local avg_emphasis = total_emphasis / 10
+                    aw.diversity_pressure = 1.0 + math.max(0, 1.0 - avg_emphasis) * 0.5
+                    
+                    if globals.tickcount() - aw.last_entropy_injection > 20 then
+                        aw.last_entropy_injection = globals.tickcount()
+                        local inject_idx = (inject_true_entropy() % 10) + 1
+                        local entropy_val = (inject_true_entropy() % 60 - 30) / 100
+                        aw.chaos_emphasis[inject_idx] = aw.chaos_emphasis[inject_idx] + entropy_val * aw.entropy_injection_rate
+                        aw.chaos_emphasis[inject_idx] = math.max(aw.weight_floor, math.min(aw.weight_ceiling, aw.chaos_emphasis[inject_idx]))
                     end
                 end
                 
@@ -5421,38 +5608,330 @@ local function calc_body_yaw(vals, yaw_offset)
             state.jitter_cycle = (state.jitter_cycle or 0) + 1
         end
         
-        -- 改进 2: 与 desync switch 联动 - 反同步策略
-        -- 当 desync 切换时，body yaw 故意延迟 1-2 tick 切换，制造不一致
+        -- 改进 2: 与 desync switch 联动 - 高级反同步策略
+        if not state.desync_sync then
+            state.desync_sync = {
+                delay_remaining = 0,
+                transition_phase = 0,
+                transition_mode = 0,
+                switch_history = {},
+                switch_rhythm = {},
+                rhythm_idx = 1,
+                anti_predict_offset = 0,
+                last_switch_tick = 0,
+                switch_interval_history = {},
+                pending_side = nil,
+                micro_stutter_active = false,
+                micro_stutter_ticks = 0,
+                deception_flip_count = 0,
+                last_deception_tick = 0,
+                inertia_factor = 0,
+                velocity_at_switch = 0,
+                cross_entropy_seed = 0
+            }
+        end
+        local ds = state.desync_sync
         local desync_sync_delay = 0
+        local threat_level = (v2.enemy_tracking and v2.enemy_tracking.threat_level) or 0
+        
         if current_side_for_body ~= (state.last_desync_side or current_side_for_body) then
-            desync_sync_delay = 1 + (inject_true_entropy() % 2)  -- 1-2 tick 延迟
+            local tick_now = globals.tickcount()
+            local switch_gap = tick_now - ds.last_switch_tick
+            ds.last_switch_tick = tick_now
+            
+            table.insert(ds.switch_interval_history, switch_gap)
+            if #ds.switch_interval_history > 12 then table.remove(ds.switch_interval_history, 1) end
+            
+            local switch_predictable = false
+            if #ds.switch_interval_history >= 4 then
+                local diffs = {}
+                for i = 2, #ds.switch_interval_history do
+                    table.insert(diffs, math.abs(ds.switch_interval_history[i] - ds.switch_interval_history[i-1]))
+                end
+                local avg_diff = 0
+                for _, d in ipairs(diffs) do avg_diff = avg_diff + d end
+                avg_diff = avg_diff / #diffs
+                switch_predictable = avg_diff < 2
+            end
+            
+            local base_delay = 1 + (inject_true_entropy() % 3)
+            if threat_level >= 2 then
+                base_delay = base_delay + 1 + (inject_true_entropy() % 2)
+            end
+            if switch_predictable then
+                base_delay = base_delay + 1 + (inject_true_entropy() % 3)
+            end
+            desync_sync_delay = math.min(6, base_delay)
+            ds.delay_remaining = desync_sync_delay
+            
+            ds.transition_mode = inject_true_entropy() % 5
+            ds.transition_phase = 0
+            ds.pending_side = current_side_for_body
+            
+            local vx, vy = 0, 0
+            if v2.temp_me then
+                vx, vy = entity.get_prop(v2.temp_me, "m_vecVelocity")
+                vx = vx or 0; vy = vy or 0
+            end
+            ds.velocity_at_switch = math.sqrt(vx * vx + vy * vy)
+            ds.inertia_factor = math.min(1.0, ds.velocity_at_switch / 250)
+            
+            ds.cross_entropy_seed = bit.bxor(ds.cross_entropy_seed, inject_true_entropy())
+            
+            table.insert(ds.switch_history, {
+                tick = tick_now,
+                from = state.last_desync_side or 0,
+                to = current_side_for_body,
+                threat = threat_level,
+                mode = ds.transition_mode
+            })
+            if #ds.switch_history > 16 then table.remove(ds.switch_history, 1) end
+            
+            if threat_level >= 1 and inject_true_entropy() % 100 < 35 then
+                ds.micro_stutter_active = true
+                ds.micro_stutter_ticks = 2 + (inject_true_entropy() % 3)
+            end
+            
+            if inject_true_entropy() % 100 < 20 + threat_level * 10 then
+                ds.deception_flip_count = 1 + (inject_true_entropy() % 2)
+                ds.last_deception_tick = tick_now
+            end
+            
             state.last_desync_side = current_side_for_body
             state.desync_sync_counter = (state.desync_sync_counter or 0) + 1
         end
         
-        -- 改进 3: 增强爆发模式 - 基于威胁等级的动态爆发
-        local burst_active = false
-        if v2.burst and v2.burst.active then
-            burst_active = true
-            -- 爆发期间增大 jitter 范围
-            jitter_variance = jitter_variance * 1.5
-        elseif v2.enemy_tracking and v2.enemy_tracking.threat_level >= 2 then
-            -- 高威胁时自动触发爆发
-            if not v2.burst then v2.burst = {active = false, cooldown = 0, intensity = 0, duration = 0} end
-            if v2.burst.cooldown <= 0 then
-                v2.burst.active = true
-                v2.burst.duration = 2 + math.floor(v2.enemy_tracking.threat_level / 2)
-                v2.burst.cooldown = 8 + (inject_true_entropy() % 8)
-                jitter_variance = jitter_variance * 1.8
+        if ds.delay_remaining > 0 then
+            ds.delay_remaining = ds.delay_remaining - 1
+            ds.transition_phase = ds.transition_phase + 1
+            
+            local phase_t = ds.transition_phase / math.max(1, desync_sync_delay)
+            
+            if ds.transition_mode == 0 then
+                local ease = math.sin(phase_t * math.pi * 0.5)
+                ds.anti_predict_offset = (1 - ease) * jitter_variance * 0.3 * (inject_true_entropy() % 2 == 0 and 1 or -1)
+            elseif ds.transition_mode == 1 then
+                ds.anti_predict_offset = math.sin(ds.transition_phase * 1.8) * jitter_variance * 0.4
+            elseif ds.transition_mode == 2 then
+                local snap_point = (inject_true_entropy() % 3 == 0) and jitter_variance * 0.5 or -jitter_variance * 0.35
+                ds.anti_predict_offset = (1 - phase_t) * snap_point
+            elseif ds.transition_mode == 3 then
+                ds.anti_predict_offset = enhanced_random(-math.floor(jitter_variance * 0.5), math.floor(jitter_variance * 0.5), "body_left") * (1 - phase_t)
+            else
+                ds.anti_predict_offset = ds.inertia_factor * jitter_variance * 0.35 * math.cos(ds.transition_phase * 2.5)
+            end
+            
+            state.jitter_offset_left = (state.jitter_offset_left or 0) + ds.anti_predict_offset
+            state.jitter_offset_right = (state.jitter_offset_right or 0) - ds.anti_predict_offset * 0.85
+        else
+            ds.anti_predict_offset = ds.anti_predict_offset * 0.6
+        end
+        
+        if ds.micro_stutter_active then
+            ds.micro_stutter_ticks = ds.micro_stutter_ticks - 1
+            local stutter_offset = enhanced_random(-math.floor(jitter_variance * 0.25), math.floor(jitter_variance * 0.25), "timing")
+            state.jitter_offset_left = (state.jitter_offset_left or 0) + stutter_offset
+            state.jitter_offset_right = (state.jitter_offset_right or 0) - stutter_offset * 0.7
+            if ds.micro_stutter_ticks <= 0 then
+                ds.micro_stutter_active = false
             end
         end
         
-        if v2.burst and v2.burst.active then
-            v2.burst.duration = v2.burst.duration - 1
-            if v2.burst.duration <= 0 then
-                v2.burst.active = false
+        if ds.deception_flip_count > 0 and globals.tickcount() - ds.last_deception_tick < 5 then
+            state.jitter_offset_left = (state.jitter_offset_left or 0) * -0.8
+            state.jitter_offset_right = (state.jitter_offset_right or 0) * -0.8
+            ds.deception_flip_count = ds.deception_flip_count - 1
+        end
+        
+        -- 改进 3: 多阶段爆发系统 - 智能爆发引擎
+        if not state.burst_engine then
+            state.burst_engine = {
+                phase = "idle",
+                phase_tick = 0,
+                stage = 0,
+                max_stages = 3,
+                stage_multipliers = {1.5, 2.2, 3.0},
+                stage_durations = {3, 2, 1},
+                cooldown = 0,
+                adaptive_cooldown_base = 10,
+                recovery_ticks = 0,
+                recovery_direction = 0,
+                combo_counter = 0,
+                combo_window = 0,
+                last_burst_tick = 0,
+                trigger_history = {},
+                hit_response_active = false,
+                hit_response_ticks = 0,
+                direction_mode = 0,
+                escalation_level = 0,
+                total_bursts = 0,
+                effectiveness_score = 1.0,
+                enemy_health_snapshot = 100,
+                pre_burst_left = 0,
+                pre_burst_right = 0
+            }
+        end
+        local be = state.burst_engine
+        local burst_active = false
+        local burst_multiplier = 1.0
+        
+        be.cooldown = math.max(0, be.cooldown - 1)
+        
+        local should_trigger_burst = false
+        local trigger_reason = "none"
+        local trigger_intensity = 1.0
+        
+        if be.phase == "idle" and be.cooldown <= 0 then
+            if v2.enemy_tracking and v2.enemy_tracking.threat_level >= 3 then
+                should_trigger_burst = true
+                trigger_reason = "extreme_threat"
+                trigger_intensity = 1.8
+            elseif v2.enemy_tracking and v2.enemy_tracking.threat_level >= 2 then
+                should_trigger_burst = true
+                trigger_reason = "high_threat"
+                trigger_intensity = 1.4
             end
-            v2.burst.cooldown = math.max(0, v2.burst.cooldown - 1)
+            
+            if v2.enemy_tracking and v2.enemy_tracking.aim_detected then
+                should_trigger_burst = true
+                trigger_reason = "aim_lock"
+                trigger_intensity = math.max(trigger_intensity, 1.6)
+            end
+            
+            if not should_trigger_burst then
+                local me = v2.temp_me or entity.get_local_player()
+                if me then
+                    local health = entity.get_prop(me, "m_iHealth") or 100
+                    if health < be.enemy_health_snapshot - 15 then
+                        should_trigger_burst = true
+                        trigger_reason = "damage_taken"
+                        trigger_intensity = 1.3 + (be.enemy_health_snapshot - health) / 100
+                    end
+                    be.enemy_health_snapshot = health
+                end
+            end
+            
+            if not should_trigger_burst and inject_true_entropy() % 100 < 8 then
+                should_trigger_burst = true
+                trigger_reason = "random"
+                trigger_intensity = 1.0 + (inject_true_entropy() % 50) / 100
+            end
+            
+            local tick_now = globals.tickcount()
+            if should_trigger_burst and tick_now - be.last_burst_tick < 8 then
+                be.combo_counter = be.combo_counter + 1
+                be.combo_window = 20
+                trigger_intensity = trigger_intensity * (1.0 + be.combo_counter * 0.2)
+            end
+        end
+        
+        if should_trigger_burst and be.phase == "idle" and be.cooldown <= 0 then
+            be.phase = "ramp_up"
+            be.phase_tick = 0
+            be.stage = 1
+            be.max_stages = 2 + (inject_true_entropy() % 2)
+            be.direction_mode = inject_true_entropy() % 4
+            be.escalation_level = trigger_intensity
+            be.last_burst_tick = globals.tickcount()
+            be.total_bursts = be.total_bursts + 1
+            be.pre_burst_left = state.jitter_offset_left or 0
+            be.pre_burst_right = state.jitter_offset_right or 0
+            
+            be.stage_multipliers[1] = 1.3 + (inject_true_entropy() % 40) / 100
+            be.stage_multipliers[2] = 1.8 + (inject_true_entropy() % 60) / 100
+            be.stage_multipliers[3] = 2.5 + (inject_true_entropy() % 80) / 100
+            be.stage_durations[1] = 2 + (inject_true_entropy() % 3)
+            be.stage_durations[2] = 1 + (inject_true_entropy() % 2)
+            be.stage_durations[3] = 1
+            
+            table.insert(be.trigger_history, {tick = globals.tickcount(), reason = trigger_reason, intensity = trigger_intensity})
+            if #be.trigger_history > 20 then table.remove(be.trigger_history, 1) end
+            
+            local recent_triggers = 0
+            for _, t in ipairs(be.trigger_history) do
+                if globals.tickcount() - t.tick < 128 then
+                    recent_triggers = recent_triggers + 1
+                end
+            end
+            be.adaptive_cooldown_base = math.max(6, math.min(25, 10 + recent_triggers * 2))
+        end
+        
+        if be.phase == "ramp_up" then
+            be.phase_tick = be.phase_tick + 1
+            burst_active = true
+            local ramp_t = math.min(1.0, be.phase_tick / 3)
+            burst_multiplier = 1.0 + (be.stage_multipliers[1] - 1.0) * ramp_t * be.escalation_level
+            
+            if be.phase_tick >= 3 then
+                be.phase = "sustain"
+                be.phase_tick = 0
+            end
+        elseif be.phase == "sustain" then
+            be.phase_tick = be.phase_tick + 1
+            burst_active = true
+            burst_multiplier = be.stage_multipliers[math.min(be.stage, #be.stage_multipliers)] * be.escalation_level
+            
+            local current_duration = be.stage_durations[math.min(be.stage, #be.stage_durations)] or 2
+            if be.phase_tick >= current_duration then
+                be.stage = be.stage + 1
+                be.phase_tick = 0
+                if be.stage > be.max_stages then
+                    be.phase = "decay"
+                    be.phase_tick = 0
+                end
+            end
+            
+            if be.direction_mode == 0 then
+                state.jitter_offset_left = (state.jitter_offset_left or 0) * burst_multiplier
+                state.jitter_offset_right = (state.jitter_offset_right or 0) * burst_multiplier
+            elseif be.direction_mode == 1 then
+                local swap_offset = enhanced_random(-math.floor(jitter_variance * 0.4), math.floor(jitter_variance * 0.4), "body_left")
+                state.jitter_offset_left = (state.jitter_offset_left or 0) * burst_multiplier + swap_offset
+                state.jitter_offset_right = (state.jitter_offset_right or 0) * burst_multiplier - swap_offset
+            elseif be.direction_mode == 2 then
+                local flip = (be.phase_tick % 2 == 0) and 1 or -1
+                state.jitter_offset_left = (state.jitter_offset_left or 0) * burst_multiplier * flip
+                state.jitter_offset_right = (state.jitter_offset_right or 0) * burst_multiplier * -flip
+            else
+                local spiral = math.sin(be.phase_tick * 1.8) * burst_multiplier * 0.6
+                state.jitter_offset_left = (state.jitter_offset_left or 0) * burst_multiplier + spiral * jitter_variance
+                state.jitter_offset_right = (state.jitter_offset_right or 0) * burst_multiplier - spiral * jitter_variance * 0.85
+            end
+        elseif be.phase == "decay" then
+            be.phase_tick = be.phase_tick + 1
+            burst_active = true
+            local decay_t = math.min(1.0, be.phase_tick / 4)
+            burst_multiplier = be.stage_multipliers[#be.stage_multipliers] * be.escalation_level * (1.0 - decay_t * 0.7)
+            
+            if be.phase_tick >= 4 then
+                be.phase = "recovery"
+                be.phase_tick = 0
+                be.recovery_ticks = 3 + (inject_true_entropy() % 4)
+                be.recovery_direction = (inject_true_entropy() % 2 == 0) and 1 or -1
+            end
+        elseif be.phase == "recovery" then
+            be.phase_tick = be.phase_tick + 1
+            local recovery_t = be.phase_tick / be.recovery_ticks
+            local anti_pattern = math.sin(recovery_t * math.pi * 2) * jitter_variance * 0.3 * be.recovery_direction
+            state.jitter_offset_left = (state.jitter_offset_left or 0) + anti_pattern
+            state.jitter_offset_right = (state.jitter_offset_right or 0) - anti_pattern * 0.75
+            
+            if be.phase_tick >= be.recovery_ticks then
+                be.phase = "idle"
+                be.phase_tick = 0
+                be.stage = 0
+                be.cooldown = be.adaptive_cooldown_base + (inject_true_entropy() % 6)
+                be.escalation_level = 0
+            end
+        end
+        
+        if be.combo_window > 0 then
+            be.combo_window = be.combo_window - 1
+            if be.combo_window <= 0 then be.combo_counter = 0 end
+        end
+        
+        if burst_active and be.phase == "sustain" then
+            jitter_variance = jitter_variance * burst_multiplier
         end
         
         local use_left_for_body = current_side_for_body == 1
