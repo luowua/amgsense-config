@@ -6830,14 +6830,525 @@ local defensive_cache = {
     last_angles = {pitch = 0, yaw = 0},
     angle_variance_history = {},
     multi_threat_detected = false,
-    threat_lock_counter = 0
+    threat_lock_counter = 0,
+    -- 改进1: 多级紧急响应系统
+    emergency_system = {
+        level = 0,              -- 0=正常, 1=警戒, 2=紧急, 3=危急
+        level_ticks = 0,
+        escalation_score = 0,
+        cooldown_ticks = 0,
+        response_history = {},
+        level_thresholds = {30, 60, 85},
+        level_multipliers = {1.0, 1.4, 1.8, 2.5},
+        level_chaos_boost = {0, 1, 2, 4},
+        pattern_repeat_count = 0,
+        damage_taken_ticks = {},
+        last_health = 100,
+        resolver_suspicion = 0,
+        aim_snap_count = 0,
+        last_level_change = 0,
+        recovery_rate = {0.5, 0.3, 0.15, 0.08},
+        strategy_mode = "normal",
+        strategy_history = {},
+        consecutive_hits_taken = 0,
+        total_threats_faced = 0,
+        survival_score = 1.0
+    },
+    -- 改进2: 自适应服务器校准
+    adaptive_calibration = {
+        calibration_interval = 16,
+        min_interval = 4,
+        max_interval = 32,
+        latency_history = {},
+        latency_jitter = 0,
+        last_calibration_tick = 0,
+        calibration_quality = 1.0,
+        ping_spike_count = 0,
+        stable_ping_count = 0,
+        last_ping = 0,
+        drift_compensation = 0,
+        server_tick_rate_estimate = 64,
+        tick_rate_samples = {}
+    },
+    -- 改进3: Tick 延迟智能预测
+    tick_predictor = {
+        delay_history = {},
+        trend = 0,
+        momentum = 0,
+        predicted_next = 0,
+        accuracy_score = 1.0,
+        prediction_errors = {},
+        regime = "stable",
+        regime_duration = 0,
+        volatility = 0,
+        ema_fast = 0,
+        ema_slow = 0,
+        crossover_signal = 0,
+        auto_tune_factor = 1.0,
+        optimal_range = {min = 4, max = 12}
+    },
+    -- 改进4: 防御性能评估增强
+    performance_evaluator = {
+        window_results = {},
+        window_size = 20,
+        rolling_success_rate = 0.5,
+        strategy_scores = {},
+        active_strategy = "balanced",
+        strategy_switch_cooldown = 0,
+        damage_efficiency = 1.0,
+        hit_taken_history = {},
+        effective_tick_delays = {},
+        best_delay_range = {min = 5, max = 10},
+        adaptation_speed = 0.1,
+        total_evaluations = 0,
+        feedback_loop = {
+            input_history = {},
+            output_history = {},
+            correlation = 0,
+            adjustment = 0
+        }
+    },
+    -- 改进5: Pitch/Yaw 混沌增强
+    chaos_pitch_yaw = {
+        pitch_chaos = {
+            lorenz = {x = 0.1, y = 0.1, z = 0.1},
+            phase = 0,
+            intensity = 0,
+            mode = 0,
+            micro_offset = 0,
+            last_value = 0,
+            spike_active = false,
+            spike_ticks = 0
+        },
+        yaw_chaos = {
+            rossler = {x = 0.1, y = 0.1, z = 0.1},
+            phase = 0,
+            intensity = 0,
+            mode = 0,
+            micro_offset = 0,
+            last_value = 0,
+            direction_flip_timer = 0,
+            accumulated_offset = 0
+        },
+        cross_modulation = 0,
+        entropy_pool = 0,
+        threat_reactivity = 1.0,
+        pattern_breaker_active = false,
+        pattern_breaker_ticks = 0
+    }
 }
+
+local function update_emergency_system()
+    local es = defensive_cache.emergency_system
+    local tick = globals.tickcount()
+    
+    local me = entity.get_local_player()
+    if me and entity.is_alive(me) then
+        local health = entity.get_prop(me, "m_iHealth") or 100
+        if health < es.last_health then
+            local damage = es.last_health - health
+            es.escalation_score = es.escalation_score + damage * 1.5
+            es.consecutive_hits_taken = es.consecutive_hits_taken + 1
+            table.insert(es.damage_taken_ticks, {tick = tick, damage = damage})
+            if #es.damage_taken_ticks > 15 then table.remove(es.damage_taken_ticks, 1) end
+            
+            local recent_damage = 0
+            for _, dt in ipairs(es.damage_taken_ticks) do
+                if tick - dt.tick < 64 then
+                    recent_damage = recent_damage + dt.damage
+                end
+            end
+            if recent_damage >= 60 then
+                es.escalation_score = es.escalation_score + 30
+            end
+        else
+            es.consecutive_hits_taken = math.max(0, es.consecutive_hits_taken - 1)
+        end
+        es.last_health = health
+    end
+    
+    if defensive_cache.multi_threat_detected then
+        es.escalation_score = es.escalation_score + 3
+        es.total_threats_faced = es.total_threats_faced + 1
+    end
+    
+    if defensive_cache.threat_lock_counter >= 3 then
+        es.escalation_score = es.escalation_score + 8
+        es.aim_snap_count = es.aim_snap_count + 1
+    end
+    
+    if #defensive_cache.pattern_buffer >= 6 then
+        local pattern_found = true
+        local half = math.floor(#defensive_cache.pattern_buffer / 2)
+        for i = 1, math.min(half, 4) do
+            if defensive_cache.pattern_buffer[i] ~= defensive_cache.pattern_buffer[i + half] then
+                pattern_found = false
+                break
+            end
+        end
+        if pattern_found then
+            es.pattern_repeat_count = es.pattern_repeat_count + 1
+            es.escalation_score = es.escalation_score + es.pattern_repeat_count * 5
+        else
+            es.pattern_repeat_count = math.max(0, es.pattern_repeat_count - 1)
+        end
+    end
+    
+    if es.consecutive_hits_taken >= 3 then
+        es.resolver_suspicion = math.min(100, es.resolver_suspicion + 15)
+        es.escalation_score = es.escalation_score + 10
+    else
+        es.resolver_suspicion = math.max(0, es.resolver_suspicion - 0.5)
+    end
+    
+    local new_level = 0
+    for i = #es.level_thresholds, 1, -1 do
+        if es.escalation_score >= es.level_thresholds[i] then
+            new_level = i
+            break
+        end
+    end
+    
+    if new_level > es.level then
+        es.level = new_level
+        es.level_ticks = 0
+        es.last_level_change = tick
+        es.cooldown_ticks = 0
+        table.insert(es.response_history, {tick = tick, level = new_level, score = es.escalation_score})
+        if #es.response_history > 20 then table.remove(es.response_history, 1) end
+        
+        defensive_cache.chaos_injection_level = math.min(4, es.level_chaos_boost[new_level + 1] or 0)
+        
+        if new_level >= 2 then
+            es.strategy_mode = "evasive"
+        elseif new_level >= 1 then
+            es.strategy_mode = "cautious"
+        end
+    end
+    
+    es.level_ticks = es.level_ticks + 1
+    
+    if es.level > 0 then
+        local decay_rate = es.recovery_rate[es.level + 1] or 0.1
+        if es.level_ticks > 30 then
+            es.escalation_score = es.escalation_score - decay_rate
+        end
+        
+        if es.escalation_score < (es.level_thresholds[es.level] or 0) * 0.6 then
+            es.cooldown_ticks = es.cooldown_ticks + 1
+            if es.cooldown_ticks >= 20 then
+                es.level = math.max(0, es.level - 1)
+                es.cooldown_ticks = 0
+                es.last_level_change = tick
+                if es.level == 0 then
+                    es.strategy_mode = "normal"
+                elseif es.level == 1 then
+                    es.strategy_mode = "cautious"
+                end
+            end
+        else
+            es.cooldown_ticks = 0
+        end
+    end
+    
+    es.escalation_score = math.max(0, math.min(120, es.escalation_score))
+    
+    es.survival_score = 1.0 - (es.consecutive_hits_taken * 0.15) - (es.resolver_suspicion / 200)
+    es.survival_score = math.max(0.2, math.min(1.0, es.survival_score))
+    
+    defensive_cache.emergency_mode = es.level >= 2
+    defensive_cache.emergency_mode_ticks = es.level >= 2 and math.max(1, 30 - es.level_ticks) or 0
+end
+
+local function update_adaptive_calibration()
+    local ac = defensive_cache.adaptive_calibration
+    local tick = globals.tickcount()
+    
+    local latency = client.latency() or 0
+    local ping_ms = latency * 1000
+    
+    table.insert(ac.latency_history, ping_ms)
+    if #ac.latency_history > 30 then table.remove(ac.latency_history, 1) end
+    
+    if #ac.latency_history >= 5 then
+        local sum = 0
+        local min_p, max_p = 999, 0
+        for _, p in ipairs(ac.latency_history) do
+            sum = sum + p
+            if p < min_p then min_p = p end
+            if p > max_p then max_p = p end
+        end
+        local avg = sum / #ac.latency_history
+        
+        local variance = 0
+        for _, p in ipairs(ac.latency_history) do
+            variance = variance + (p - avg) * (p - avg)
+        end
+        variance = variance / #ac.latency_history
+        ac.latency_jitter = math.sqrt(variance)
+        
+        if ac.latency_jitter > 15 then
+            ac.calibration_interval = math.max(ac.min_interval, ac.calibration_interval - 2)
+            ac.ping_spike_count = ac.ping_spike_count + 1
+            ac.stable_ping_count = 0
+        elseif ac.latency_jitter < 3 then
+            ac.calibration_interval = math.min(ac.max_interval, ac.calibration_interval + 1)
+            ac.stable_ping_count = ac.stable_ping_count + 1
+            ac.ping_spike_count = 0
+        end
+        
+        if math.abs(ping_ms - ac.last_ping) > 20 then
+            ac.calibration_interval = ac.min_interval
+            ac.drift_compensation = (ping_ms - ac.last_ping) * 0.3
+        else
+            ac.drift_compensation = ac.drift_compensation * 0.9
+        end
+        
+        ac.calibration_quality = 1.0 - math.min(0.8, ac.latency_jitter / 50)
+    end
+    
+    ac.last_ping = ping_ms
+    
+    local should_calibrate = (tick - ac.last_calibration_tick) >= ac.calibration_interval
+    if should_calibrate then
+        ac.last_calibration_tick = tick
+    end
+    
+    return should_calibrate
+end
+
+local function update_tick_predictor(current_delay)
+    local tp = defensive_cache.tick_predictor
+    
+    table.insert(tp.delay_history, current_delay)
+    if #tp.delay_history > 25 then table.remove(tp.delay_history, 1) end
+    
+    if #tp.delay_history >= 3 then
+        local alpha_fast = 0.3
+        local alpha_slow = 0.1
+        tp.ema_fast = tp.ema_fast * (1 - alpha_fast) + current_delay * alpha_fast
+        tp.ema_slow = tp.ema_slow * (1 - alpha_slow) + current_delay * alpha_slow
+        
+        local prev_signal = tp.crossover_signal
+        tp.crossover_signal = tp.ema_fast - tp.ema_slow
+        
+        if (prev_signal > 0 and tp.crossover_signal <= 0) or (prev_signal <= 0 and tp.crossover_signal > 0) then
+            tp.regime = (tp.regime == "stable") and "volatile" or "stable"
+            tp.regime_duration = 0
+        end
+        tp.regime_duration = tp.regime_duration + 1
+    end
+    
+    if #tp.delay_history >= 5 then
+        local recent = tp.delay_history[#tp.delay_history]
+        local prev = tp.delay_history[#tp.delay_history - 1]
+        local older = tp.delay_history[#tp.delay_history - 2]
+        
+        tp.trend = (recent - older) / 2
+        tp.momentum = tp.momentum * 0.7 + tp.trend * 0.3
+        
+        local sum_sq_diff = 0
+        local mean = 0
+        for _, d in ipairs(tp.delay_history) do mean = mean + d end
+        mean = mean / #tp.delay_history
+        for _, d in ipairs(tp.delay_history) do
+            sum_sq_diff = sum_sq_diff + (d - mean) * (d - mean)
+        end
+        tp.volatility = math.sqrt(sum_sq_diff / #tp.delay_history)
+        
+        tp.predicted_next = current_delay + tp.momentum * tp.auto_tune_factor
+        tp.predicted_next = math.max(tp.optimal_range.min, math.min(tp.optimal_range.max, tp.predicted_next))
+        
+        if #tp.prediction_errors > 0 then
+            local last_error = tp.prediction_errors[#tp.prediction_errors]
+            if math.abs(last_error) > 3 then
+                tp.auto_tune_factor = math.max(0.5, tp.auto_tune_factor - 0.05)
+            elseif math.abs(last_error) < 1 then
+                tp.auto_tune_factor = math.min(1.5, tp.auto_tune_factor + 0.02)
+            end
+        end
+        
+        local error = current_delay - (tp.predicted_next or current_delay)
+        table.insert(tp.prediction_errors, error)
+        if #tp.prediction_errors > 15 then table.remove(tp.prediction_errors, 1) end
+        
+        local error_sum = 0
+        for _, e in ipairs(tp.prediction_errors) do error_sum = error_sum + math.abs(e) end
+        tp.accuracy_score = math.max(0.1, 1.0 - (error_sum / #tp.prediction_errors) / 10)
+    end
+    
+    return tp.predicted_next
+end
+
+local function update_performance_evaluator(success, tick_delay)
+    local pe = defensive_cache.performance_evaluator
+    pe.total_evaluations = pe.total_evaluations + 1
+    
+    table.insert(pe.window_results, success and 1 or 0)
+    if #pe.window_results > pe.window_size then table.remove(pe.window_results, 1) end
+    
+    local sum = 0
+    for _, r in ipairs(pe.window_results) do sum = sum + r end
+    pe.rolling_success_rate = sum / math.max(1, #pe.window_results)
+    
+    if tick_delay then
+        table.insert(pe.effective_tick_delays, {delay = tick_delay, success = success})
+        if #pe.effective_tick_delays > 40 then table.remove(pe.effective_tick_delays, 1) end
+        
+        local delay_buckets = {}
+        for _, entry in ipairs(pe.effective_tick_delays) do
+            local bucket = math.floor(entry.delay / 2) * 2
+            if not delay_buckets[bucket] then
+                delay_buckets[bucket] = {success = 0, total = 0}
+            end
+            delay_buckets[bucket].total = delay_buckets[bucket].total + 1
+            if entry.success then
+                delay_buckets[bucket].success = delay_buckets[bucket].success + 1
+            end
+        end
+        
+        local best_rate = 0
+        local best_bucket = 6
+        for bucket, data in pairs(delay_buckets) do
+            if data.total >= 3 then
+                local rate = data.success / data.total
+                if rate > best_rate then
+                    best_rate = rate
+                    best_bucket = bucket
+                end
+            end
+        end
+        pe.best_delay_range.min = math.max(2, best_bucket - 2)
+        pe.best_delay_range.max = math.min(14, best_bucket + 4)
+    end
+    
+    local new_strategy = pe.active_strategy
+    if pe.rolling_success_rate > 0.75 then
+        new_strategy = "aggressive"
+    elseif pe.rolling_success_rate > 0.5 then
+        new_strategy = "balanced"
+    elseif pe.rolling_success_rate > 0.3 then
+        new_strategy = "conservative"
+    else
+        new_strategy = "emergency"
+    end
+    
+    if new_strategy ~= pe.active_strategy and pe.strategy_switch_cooldown <= 0 then
+        pe.active_strategy = new_strategy
+        pe.strategy_switch_cooldown = 15
+        table.insert(pe.strategy_scores, {strategy = new_strategy, tick = globals.tickcount(), rate = pe.rolling_success_rate})
+        if #pe.strategy_scores > 10 then table.remove(pe.strategy_scores, 1) end
+    end
+    pe.strategy_switch_cooldown = math.max(0, pe.strategy_switch_cooldown - 1)
+    
+    local fl = pe.feedback_loop
+    table.insert(fl.input_history, tick_delay or 0)
+    table.insert(fl.output_history, success and 1 or 0)
+    if #fl.input_history > 15 then table.remove(fl.input_history, 1) end
+    if #fl.output_history > 15 then table.remove(fl.output_history, 1) end
+    
+    if #fl.input_history >= 5 then
+        local mean_in, mean_out = 0, 0
+        for _, v in ipairs(fl.input_history) do mean_in = mean_in + v end
+        for _, v in ipairs(fl.output_history) do mean_out = mean_out + v end
+        mean_in = mean_in / #fl.input_history
+        mean_out = mean_out / #fl.output_history
+        
+        local cov, var_in = 0, 0
+        for i = 1, #fl.input_history do
+            cov = cov + (fl.input_history[i] - mean_in) * (fl.output_history[i] - mean_out)
+            var_in = var_in + (fl.input_history[i] - mean_in) * (fl.input_history[i] - mean_in)
+        end
+        fl.correlation = var_in > 0 and (cov / var_in) or 0
+        fl.adjustment = fl.correlation * 0.5
+    end
+end
+
+local function apply_chaos_pitch_yaw_enhancement(pitch_value, yaw_offset, threat_mod)
+    local cpy = defensive_cache.chaos_pitch_yaw
+    local tick = globals.tickcount()
+    local time = globals.realtime()
+    local es = defensive_cache.emergency_system
+    
+    cpy.threat_reactivity = 1.0 + (threat_mod or 0) * 0.15 + (es.level * 0.3)
+    
+    local pc = cpy.pitch_chaos
+    local dt = 0.01
+    local ldx = 10 * (pc.lorenz.y - pc.lorenz.x) * dt
+    local ldy = (pc.lorenz.x * (28 - pc.lorenz.z) - pc.lorenz.y) * dt
+    local ldz = (pc.lorenz.x * pc.lorenz.y - 2.667 * pc.lorenz.z) * dt
+    pc.lorenz.x = math.max(-40, math.min(40, pc.lorenz.x + ldx))
+    pc.lorenz.y = math.max(-40, math.min(40, pc.lorenz.y + ldy))
+    pc.lorenz.z = math.max(0, math.min(45, pc.lorenz.z + ldz))
+    
+    pc.phase = (pc.phase + 1) % 64
+    local pitch_chaos_val = (pc.lorenz.x + pc.lorenz.y) * 0.015 * cpy.threat_reactivity
+    
+    pc.micro_offset = pc.micro_offset * 0.7 + (math.sin(time * 7.3) * 0.5 + math.cos(time * 11.7) * 0.3) * cpy.threat_reactivity
+    
+    if not pc.spike_active and math.random() < 0.06 * cpy.threat_reactivity then
+        pc.spike_active = true
+        pc.spike_ticks = 2 + math.floor(math.random() * 3)
+    end
+    if pc.spike_active then
+        pitch_chaos_val = pitch_chaos_val * (2.0 + math.random())
+        pc.spike_ticks = pc.spike_ticks - 1
+        if pc.spike_ticks <= 0 then pc.spike_active = false end
+    end
+    
+    local yc = cpy.yaw_chaos
+    yc.rossler.x = math.max(-20, math.min(20, yc.rossler.x + (-yc.rossler.y - yc.rossler.z) * 0.035))
+    yc.rossler.y = math.max(-20, math.min(20, yc.rossler.y + (yc.rossler.x + 0.2 * yc.rossler.y) * 0.035))
+    yc.rossler.z = math.max(0, math.min(30, yc.rossler.z + (0.2 + yc.rossler.z * (yc.rossler.x - 5.7)) * 0.035))
+    
+    local yaw_chaos_val = yc.rossler.x * 0.04 * cpy.threat_reactivity
+    
+    yc.micro_offset = yc.micro_offset * 0.65 + (math.sin(time * 5.1) * 0.7 + math.cos(time * 9.3) * 0.4) * cpy.threat_reactivity
+    
+    yc.direction_flip_timer = yc.direction_flip_timer + 1
+    if yc.direction_flip_timer >= (15 + math.floor(math.random() * 10)) then
+        yc.direction_flip_timer = 0
+        yc.accumulated_offset = -yc.accumulated_offset * 0.8
+    end
+    yc.accumulated_offset = yc.accumulated_offset * 0.95 + yaw_chaos_val * 0.3
+    
+    cpy.cross_modulation = pc.lorenz.x * yc.rossler.y * 0.001 * cpy.threat_reactivity
+    
+    cpy.entropy_pool = bit.bxor(
+        math.floor(cpy.entropy_pool * 73939 + tick) % 999983,
+        math.floor(time * 1000000) % 999979
+    )
+    local entropy_inject = ((cpy.entropy_pool % 200) - 100) / 100 * 0.3 * cpy.threat_reactivity
+    
+    if not cpy.pattern_breaker_active and es.level >= 2 and math.random() < 0.12 then
+        cpy.pattern_breaker_active = true
+        cpy.pattern_breaker_ticks = 3 + math.floor(math.random() * 4)
+    end
+    if cpy.pattern_breaker_active then
+        pitch_chaos_val = pitch_chaos_val + (math.random() - 0.5) * 6 * cpy.threat_reactivity
+        yaw_chaos_val = yaw_chaos_val + (math.random() - 0.5) * 10 * cpy.threat_reactivity
+        cpy.pattern_breaker_ticks = cpy.pattern_breaker_ticks - 1
+        if cpy.pattern_breaker_ticks <= 0 then cpy.pattern_breaker_active = false end
+    end
+    
+    local final_pitch = pitch_value + pitch_chaos_val + pc.micro_offset + cpy.cross_modulation + entropy_inject * 0.5
+    local final_yaw = yaw_offset + yaw_chaos_val + yc.micro_offset + yc.accumulated_offset + cpy.cross_modulation * 2 + entropy_inject
+    
+    pc.last_value = pitch_chaos_val
+    yc.last_value = yaw_chaos_val
+    
+    return final_pitch, final_yaw
+end
 
 local function monitor_chaos_health()
     local tick = globals.tickcount()
     
+    update_emergency_system()
+    
+    local should_calibrate = update_adaptive_calibration()
+    
     if tick - chaos_health.last_check_tick < 32 then
-        return
+        return should_calibrate
     end
     chaos_health.last_check_tick = tick
     
@@ -6867,10 +7378,9 @@ local function monitor_chaos_health()
             end
             chaos_health.entropy_level = entropy_sum / #chaos_health.stability_buffer
             
+            local es = defensive_cache.emergency_system
             if chaos_health.entropy_level < 0.3 and tick - chaos_health.last_entropy_boost > 64 then
-                defensive_cache.emergency_mode = true
-                defensive_cache.emergency_mode_ticks = adaptive_chaos_random(15, 25)
-                defensive_cache.chaos_injection_level = math.min(3, defensive_cache.chaos_injection_level + 2)
+                es.escalation_score = es.escalation_score + 20
                 chaos_health.last_entropy_boost = tick
                 
                 chaos_health.stability_buffer = {}
@@ -6899,7 +7409,8 @@ local function monitor_chaos_health()
         local ratio = ones / #defensive_cache.pattern_buffer
         
         if ratio < 0.2 or ratio > 0.8 then
-            defensive_cache.chaos_injection_level = math.min(3, defensive_cache.chaos_injection_level + 1)
+            defensive_cache.chaos_injection_level = math.min(4, defensive_cache.chaos_injection_level + 1)
+            defensive_cache.emergency_system.escalation_score = defensive_cache.emergency_system.escalation_score + 5
         end
     end
     
@@ -6908,6 +7419,8 @@ local function monitor_chaos_health()
             defensive_cache.chaos_injection_level = math.max(0, defensive_cache.chaos_injection_level - 1)
         end
     end
+    
+    return should_calibrate
 end
 
 
@@ -7000,24 +7513,16 @@ local function calculate_defensive_speed(builder_state_items)
     
     local tick_mode = builder_state_items.def_tick_mode and builder_state_items.def_tick_mode() or "Static"
     
-    if tick % 16 == 0 then
+    local should_calibrate = monitor_chaos_health()
+    if should_calibrate then
         calibrate_server()
     end
     
-    monitor_chaos_health()
-    
-    if defensive_cache.emergency_mode then
-        defensive_cache.emergency_mode_ticks = defensive_cache.emergency_mode_ticks - 1
-        if defensive_cache.emergency_mode_ticks <= 0 then
-            defensive_cache.emergency_mode = false
-            defensive_cache.chaos_injection_level = math.max(0, defensive_cache.chaos_injection_level - 1)
-        end
-    end
+    local es = defensive_cache.emergency_system
     
     if defensive_cache.consecutive_failures >= 2 then
-        defensive_cache.emergency_mode = true
-        defensive_cache.emergency_mode_ticks = adaptive_chaos_random(8, 16)
-        defensive_cache.chaos_injection_level = math.min(3, defensive_cache.chaos_injection_level + 1)
+        es.escalation_score = es.escalation_score + 15
+        defensive_cache.consecutive_failures = 0
     end
     
     local final_tick_delay = 0
@@ -7027,16 +7532,43 @@ local function calculate_defensive_speed(builder_state_items)
 
         local adaptive = defensive_system.adaptive
         local me = entity.get_local_player()
+        local pe = defensive_cache.performance_evaluator
+        local tp = defensive_cache.tick_predictor
         
         local base_delay = 6
-        if defensive_cache.performance_score > 0.8 then
-            base_delay = 5  
-        elseif defensive_cache.performance_score < 0.4 then
-            base_delay = 7  
+        if pe.rolling_success_rate > 0.75 then
+            base_delay = 5
+        elseif pe.rolling_success_rate > 0.5 then
+            base_delay = 6
+        elseif pe.rolling_success_rate < 0.3 then
+            base_delay = 8
+        else
+            base_delay = 7
         end
         
-        if defensive_cache.emergency_mode then
-            base_delay = base_delay + adaptive_chaos_random(-2, 3)
+        if pe.active_strategy == "aggressive" then
+            base_delay = base_delay - 1
+        elseif pe.active_strategy == "conservative" then
+            base_delay = base_delay + 1
+        elseif pe.active_strategy == "emergency" then
+            base_delay = base_delay + adaptive_chaos_random(-1, 3)
+        end
+        
+        if es.level >= 3 then
+            base_delay = base_delay + adaptive_chaos_random(-2, 4)
+        elseif es.level >= 2 then
+            base_delay = base_delay + adaptive_chaos_random(-1, 3)
+        elseif es.level >= 1 then
+            base_delay = base_delay + adaptive_chaos_random(0, 2)
+        end
+        
+        if tp.regime == "volatile" and tp.volatility > 2 then
+            base_delay = base_delay + adaptive_chaos_random(-1, 2)
+        end
+        
+        local ac = defensive_cache.adaptive_calibration
+        if ac.latency_jitter > 10 then
+            base_delay = base_delay + math.floor(ac.drift_compensation * 0.2)
         end
         
         local velocity_mod = 0
@@ -7196,28 +7728,48 @@ local function calculate_defensive_speed(builder_state_items)
             chaos_mod = chaos_mod + adaptive_chaos_random(0, defensive_cache.chaos_injection_level * 2)
         end
         
-        if defensive_cache.emergency_mode then
-            local emergency_chaos = adaptive_chaos_random(-3, 4)
+        local emergency_mult = es.level_multipliers[es.level + 1] or 1.0
+        if es.level >= 1 then
+            local emergency_chaos = adaptive_chaos_random(-2, 3) * es.level
             chaos_mod = chaos_mod + emergency_chaos
             
-            if adaptive_chaos_random(1, 100) <= 35 then
+            local flip_chance = 25 + es.level * 10
+            if adaptive_chaos_random(1, 100) <= flip_chance then
                 adaptive.direction = -adaptive.direction
+            end
+            
+            if es.resolver_suspicion > 50 then
+                chaos_mod = chaos_mod + adaptive_chaos_random(1, 4)
             end
         end
         
         if adaptive.next_change_tick == 0 or tick >= adaptive.next_change_tick then
             local chaos_val = adaptive_chaos_random(0, 6)
-            local direction_change = adaptive_chaos_random(1, 100) <= 35
+            local direction_change = adaptive_chaos_random(1, 100) <= (30 + es.level * 5)
             
             if direction_change then
                 adaptive.direction = -adaptive.direction
             end
             
+            local predicted = tp.predicted_next
+            local prediction_weight = tp.accuracy_score * 0.3
+            
             adaptive.target_offset = base_delay + velocity_mod + threat_mod + ping_mod + chaos_mod + server_profile.adaptive_offset
             adaptive.target_offset = adaptive.target_offset + (chaos_val * adaptive.direction)
             
-            local max_offset = defensive_cache.performance_score > 0.7 and 14 or 13
-            adaptive.target_offset = math.max(0, math.min(max_offset, adaptive.target_offset))
+            if predicted > 0 and tp.accuracy_score > 0.5 then
+                adaptive.target_offset = adaptive.target_offset * (1 - prediction_weight) + predicted * prediction_weight
+            end
+            
+            local fl = pe.feedback_loop
+            if math.abs(fl.adjustment) > 0.1 then
+                adaptive.target_offset = adaptive.target_offset + fl.adjustment
+            end
+            
+            adaptive.target_offset = adaptive.target_offset * emergency_mult
+            
+            local max_offset = pe.rolling_success_rate > 0.7 and 14 or 13
+            adaptive.target_offset = math.max(pe.best_delay_range.min, math.min(max_offset, adaptive.target_offset))
             
             local change_interval = adaptive_chaos_random(1, 5)
             if threat_mod > 2 then
@@ -7228,8 +7780,10 @@ local function calculate_defensive_speed(builder_state_items)
                 change_interval = change_interval + 1
             end
             
-            if defensive_cache.emergency_mode then
-                change_interval = math.max(1, math.floor(change_interval * 0.5))
+            if es.level >= 2 then
+                change_interval = 1
+            elseif es.level >= 1 then
+                change_interval = math.max(1, math.floor(change_interval * 0.7))
             end
             
             adaptive.next_change_tick = tick + change_interval
@@ -7244,9 +7798,8 @@ local function calculate_defensive_speed(builder_state_items)
             smooth_speed = 0.2  
         end
         
-        if defensive_cache.emergency_mode then
-            smooth_speed = math.min(1.0, smooth_speed * 1.5)
-        end
+        smooth_speed = smooth_speed * (0.8 + es.level * 0.2)
+        smooth_speed = math.min(1.0, smooth_speed)
         
         adaptive.current_adaptive_offset = adaptive.current_adaptive_offset + 
             (adaptive.target_offset - adaptive.current_adaptive_offset) * smooth_speed
@@ -7257,6 +7810,8 @@ local function calculate_defensive_speed(builder_state_items)
         
         final_tick_delay = math.floor(adaptive.current_adaptive_offset + 0.5)
         final_tick_delay = math.max(0, math.min(14, final_tick_delay))
+        
+        update_tick_predictor(final_tick_delay)
     else
 
         final_tick_delay = calculate_defensive_tick_delay(builder_state_items)
@@ -7269,15 +7824,15 @@ local function calculate_defensive_speed(builder_state_items)
     local should_activate = tick <= defensive_window
     
     if not should_activate and tick >= defensive_window - 3 then
-        local edge_chance = 30
-        if defensive_cache.emergency_mode then
-            edge_chance = 50
+        local edge_chance = 25 + es.level * 10
+        if es.resolver_suspicion > 30 then
+            edge_chance = edge_chance + 10
         end
         should_activate = adaptive_chaos_random(1, 100) <= edge_chance
     end
     
     table.insert(defensive_cache.pattern_buffer, should_activate and 1 or 0)
-    if #defensive_cache.pattern_buffer > 10 then
+    if #defensive_cache.pattern_buffer > 12 then
         table.remove(defensive_cache.pattern_buffer, 1)
     end
     
@@ -7299,11 +7854,28 @@ local function calculate_defensive_speed(builder_state_items)
         end
         
         if pattern_detected then
-            defensive_cache.emergency_mode = true
-            defensive_cache.emergency_mode_ticks = adaptive_chaos_random(12, 20)
+            es.escalation_score = es.escalation_score + 15
             defensive_cache.pattern_buffer = {}
             
-            if adaptive_chaos_random(1, 100) <= 60 then
+            local flip_chance = 50 + es.level * 10
+            if adaptive_chaos_random(1, 100) <= flip_chance then
+                should_activate = not should_activate
+            end
+        end
+        
+        if #defensive_cache.pattern_buffer >= 10 then
+            local run_length = 1
+            local max_run = 1
+            for i = 2, #defensive_cache.pattern_buffer do
+                if defensive_cache.pattern_buffer[i] == defensive_cache.pattern_buffer[i-1] then
+                    run_length = run_length + 1
+                    max_run = math.max(max_run, run_length)
+                else
+                    run_length = 1
+                end
+            end
+            if max_run >= 6 then
+                es.escalation_score = es.escalation_score + 10
                 should_activate = not should_activate
             end
         end
@@ -7327,11 +7899,14 @@ local function should_use_defensive_with_speed(builder_state_items, defensive_ti
             
             if was_active then
                 record_defensive_result(true)
+                update_performance_evaluator(true, defensive_cache.cached_delay)
                 defensive_cache.last_success_tick = current_tick
                 defensive_cache.consecutive_failures = 0
                 
                 defensive_cache.performance_score = math.min(1.0, defensive_cache.performance_score + 0.05)
             else
+                record_defensive_result(false)
+                update_performance_evaluator(false, defensive_cache.cached_delay)
                 defensive_cache.consecutive_failures = defensive_cache.consecutive_failures + 1
                 
                 if defensive_cache.consecutive_failures >= 3 then
@@ -7353,6 +7928,10 @@ local function should_use_defensive_with_speed(builder_state_items, defensive_ti
         defensive_system.adaptive.current_adaptive_offset = 0
         defensive_system.adaptive.direction = 1
         defensive_system.adaptive.next_change_tick = 0
+        
+        defensive_cache.tick_predictor.ema_fast = 0
+        defensive_cache.tick_predictor.ema_slow = 0
+        defensive_cache.tick_predictor.momentum = 0
         
         return false
     end
@@ -7640,6 +8219,21 @@ client.set_event_callback('setup_command', function(cmd)
             update_defensive_inverters(cmd)
             local def_pitch_mode, def_pitch_value = calculate_defensive_pitch(builder_state_items, cmd)
             local def_yaw_mode, def_yaw_offset, def_yaw_base = calculate_defensive_yaw(builder_state_items, freestand_side, cmd)
+            
+            -- 改进5: 混沌增强 pitch/yaw
+            if def_pitch_value and def_yaw_offset then
+                local threat = client.current_threat()
+                local current_threat_mod = 0
+                if threat and not entity.is_dormant(threat) then
+                    current_threat_mod = 2
+                    if defensive_cache.multi_threat_detected then
+                        current_threat_mod = 3
+                    end
+                end
+                def_pitch_value, def_yaw_offset = apply_chaos_pitch_yaw_enhancement(
+                    def_pitch_value, def_yaw_offset, current_threat_mod
+                )
+            end
             
             if def_pitch_value then
                 if aa_ref.pitch and aa_ref.pitch[1] then
